@@ -506,9 +506,24 @@ the guide point count. Pair compatible steps into convex quads, keeping
 the boundary and guide edges visible. Reject an incomplete side or a
 patch that fails the face budget, topology or source coverage checks.
 
+Before subdivision, match the source creases and try pairing remaining
+triangles across unprotected edges. Each triangle would otherwise create
+a three-way junction at its center. Prefer convex pairs with even corners
+and similar normals. Keep the guide, matched creases and face budget.
+Skip pairs that would create two new junctions or drop either endpoint
+below three neighbors. Retry the original cage if projection fails.
+
 Dense projection shares the center row's movement with adjacent vertices
 and recovers the surrounding cage and creases in separate passes. Every
 pass checks triangle orientation and keeps the locked row in place.
+If the two triangles of a quad meet at 90 degrees or more across the
+hidden diagonal, try moving one corner toward the mean of its neighbors
+or the fourth corner of a parallelogram. Project each trial onto the
+source and limit total motion to three quarters of the target edge
+spacing. Hold the row and both triangles of matched sharp edges fixed.
+Reject moves that fold a neighbor or lose triangle orientation relative
+to the subdivided cage. Some folds can remain around protected features.
+
 The preview keeps the strip when it spans the full guide and preserves measured alignment,
 continuity, and crease coverage. If the strip cannot fit, the preview
 tries to fit a row in the ordinary refined cage.

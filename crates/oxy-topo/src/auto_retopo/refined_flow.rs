@@ -12,7 +12,9 @@ use glam::Vec3;
 use oxy_mesh::{Mesh, catmull_clark, polyedit, retopo::Cage};
 use rayon::prelude::*;
 
+mod folds;
 mod strip;
+mod strip_pairs;
 
 const MIN_ORIENTED_AREA: f32 = 0.05;
 
@@ -607,11 +609,7 @@ fn follow_dense_guides(
     });
     let mut candidate = mesh.clone();
     if fit_positions(&mut candidate, targets)
-        && candidate.triangles.iter().all(|&triangle| {
-            let before = normal(triangle, reference);
-            let area = normal(triangle, &candidate.positions).dot(before);
-            area.is_finite() && area >= MIN_ORIENTED_AREA * before.length_squared()
-        })
+        && keeps_orientation(&candidate, reference)
         && preview::guides_improved(mesh, &candidate, &guides, spacing)
         && covers_source_bounds(source.bounds(), candidate.bounds(), coarse_spacing * 2.0)
         && covers_source_samples(source, &candidate, coarse_spacing * 2.0)
@@ -657,6 +655,14 @@ fn dense_constraints(source: &Mesh, options: &AutoRetopoOptions, spacing: f32) -
         }
     }
     guides
+}
+
+fn keeps_orientation(mesh: &Mesh, reference: &[Vec3]) -> bool {
+    mesh.triangles.iter().all(|&triangle| {
+        let before = normal(triangle, reference);
+        let area = normal(triangle, &mesh.positions).dot(before);
+        area.is_finite() && area > 0.0 && area >= MIN_ORIENTED_AREA * before.length_squared()
+    })
 }
 
 fn normal(triangle: [u32; 3], positions: &[Vec3]) -> Vec3 {
