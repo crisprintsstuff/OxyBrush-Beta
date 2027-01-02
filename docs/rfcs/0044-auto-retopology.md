@@ -511,7 +511,20 @@ triangles across unprotected edges. Each triangle would otherwise create
 a three-way junction at its center. Prefer convex pairs with even corners
 and similar normals. Keep the guide, matched creases and face budget.
 Skip pairs that would create two new junctions or drop either endpoint
-below three neighbors. Retry the original cage if projection fails.
+below three neighbors.
+
+For each remaining transition triangle, consider the other diagonals
+of the patch it forms with a neighboring triangle or quad. Keep the
+boundary and all vertex positions fixed. Skip the guide, sharp edges,
+face group boundaries and diagonals that already exist. Require convex
+faces with consistent winding and limit the change in surface normal
+across the shared edge to the sharp threshold or 45°, whichever is lower.
+
+Prefer splits that return more vertices to four neighbors. For ties,
+reduce the sum of squared deviations from four. Neither measure may
+worsen. Apply disjoint changes in each of at most five rounds, then
+retry triangle pairing within the same budget. If projection fails,
+retry the previous pairing and finally the original cage.
 
 Dense projection shares the center row's movement with adjacent vertices
 and recovers the surrounding cage and creases in separate passes. Every

@@ -80,9 +80,15 @@ pub(super) fn refine(
             project_cage(source, cage.clone(), passes, options, spacing, features.clone(), Some(lock))
         })
     };
-    let mut projected = super::strip_pairs::paired(&cage, &vertices, minimum, options.sharp_angle_deg)
-        .as_ref()
-        .and_then(fit)
+    let pair = |input: &Cage| super::strip_pairs::paired(input, &vertices, minimum, options.sharp_angle_deg);
+    let paired = pair(&cage);
+    let original = paired.as_ref().unwrap_or(&cage);
+    let mut projected = super::rotations::regularized(original, &vertices, options.sharp_angle_deg)
+        .and_then(|rotated| {
+            // A new split can put two compatible triangles side by side.
+            fit(pair(&rotated).as_ref().unwrap_or(&rotated))
+        })
+        .or_else(|| paired.as_ref().and_then(fit))
         .or_else(|| fit(&cage))?;
     let reference = projected.reference.take()?;
     let baseline = baseline.or_else(|| refine_cage(source, options, passes, base).ok());
