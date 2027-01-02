@@ -13,6 +13,7 @@ use oxy_mesh::{Mesh, catmull_clark, polyedit, retopo::Cage};
 use rayon::prelude::*;
 
 mod folds;
+mod rotations;
 mod strip;
 mod strip_pairs;
 
