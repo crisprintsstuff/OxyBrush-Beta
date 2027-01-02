@@ -237,6 +237,41 @@ pub(super) fn guides_preserved(
     guide_change(original, candidate, guides, spacing).is_some()
 }
 
+// Keep both incident normals of each matched sharp edge, including
+// the corners opposite the edge, when relaxing nearby faces.
+pub(super) fn hold_crease_matches(source: &Mesh, mesh: &Mesh, spacing: f32, angle: f32, fixed: &mut [bool]) {
+    let angle = oxy_mesh::hard_edges::clamp_split_angle(angle);
+    if angle >= 180.0 {
+        return;
+    }
+    let cos = angle.to_radians().cos();
+    let Some(lookup) = SurfaceLookup::new(&mesh.positions, &mesh.triangles) else {
+        fixed.fill(true);
+        return;
+    };
+    let mut sharp = EdgeSet::new();
+    for_each_crease(mesh, 1, cos, |edge, _| {
+        sharp.insert(edge);
+    });
+    let mut coverage = Coverage::default();
+    for_each_crease(source, 1, cos, |edge, _| {
+        let points = edge.map(|v| source.positions[v as usize]);
+        coverage.sample(points, spacing, &lookup, mesh, Some(&sharp), |hit| {
+            if let Ok([a, b]) = hit {
+                for f in mesh.vertex_triangles(a) {
+                    let tri = mesh.triangles[f as usize];
+                    if tri.contains(&b) {
+                        for v in tri {
+                            fixed[v as usize] = true;
+                        }
+                    }
+                }
+            }
+            true
+        });
+    });
+}
+
 pub(super) fn hold_guide_matches(mesh: &Mesh, guides: &[OrientationConstraint], spacing: f32, fixed: &mut [bool]) {
     if guides.is_empty() {
         return;
@@ -385,6 +420,22 @@ pub(super) fn for_each_crease(mesh: &Mesh, stride: usize, cos_sharp: f32, mut vi
 mod tests {
     use super::*;
     use oxy_mesh::primitives;
+
+    #[test]
+    fn crease_match_holds_both_face_normals_but_leaves_unmatched_edges_free() {
+        let mesh = Mesh::new(vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z], vec![[0, 1, 2], [1, 0, 3]]);
+        mesh.set_quad_diagonals(Default::default());
+        mesh.set_ngon_edges(Default::default());
+        let mut fixed = [false; 4];
+        hold_crease_matches(&mesh, &mesh, 1.0, 45.0, &mut fixed);
+        assert_eq!(fixed, [true; 4]);
+
+        let mut other = mesh.clone();
+        other.replace_positions(mesh.positions.iter().map(|p| *p + Vec3::splat(5.0)).collect());
+        fixed.fill(false);
+        hold_crease_matches(&other, &mesh, 1.0, 45.0, &mut fixed);
+        assert_eq!(fixed, [false; 4]);
+    }
 
     #[test]
     fn preview_compares_polygon_edges_and_reports_missing_creases() {

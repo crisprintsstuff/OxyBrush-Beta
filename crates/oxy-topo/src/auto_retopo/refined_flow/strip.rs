@@ -64,17 +64,26 @@ pub(super) fn refine(
     let mut cage = polyedit::cage_from_mesh(&coarse);
     let creases = Creases::new(source, spacing * 0.6, options.sharp_angle_deg);
     let features = creases.as_ref().map(|creases| (creases, creases.match_rows(&mut cage)));
-    let mut projected = [false, true].into_iter().find_map(|keep_transition_edges| {
-        let lock = RowProjection {
-            vertices: &vertices,
-            guide: &guide,
-            keep_transition_edges,
-            spacing,
-            fine_spacing: spacing / (1 << passes) as f32,
-            sharp_angle_deg: options.sharp_angle_deg,
-        };
-        project_cage(source, cage.clone(), passes, options, spacing, features.clone(), Some(lock))
-    })?;
+    // Limit the shortfall against the unmodified cage to 5% of the
+    // target (at least six coarse faces). Each quad yields four children.
+    let minimum = base.quad_count().saturating_sub((options.target_faces as usize / 20).max(6)) * 4;
+    let fit = |cage: &Cage| {
+        [false, true].into_iter().find_map(|keep_transition_edges| {
+            let lock = RowProjection {
+                vertices: &vertices,
+                guide: &guide,
+                keep_transition_edges,
+                spacing,
+                fine_spacing: spacing / (1 << passes) as f32,
+                sharp_angle_deg: options.sharp_angle_deg,
+            };
+            project_cage(source, cage.clone(), passes, options, spacing, features.clone(), Some(lock))
+        })
+    };
+    let mut projected = super::strip_pairs::paired(&cage, &vertices, minimum, options.sharp_angle_deg)
+        .as_ref()
+        .and_then(fit)
+        .or_else(|| fit(&cage))?;
     let reference = projected.reference.take()?;
     let baseline = baseline.or_else(|| refine_cage(source, options, passes, base).ok());
     let exterior = baseline.and_then(|mut baseline| {
@@ -90,7 +99,18 @@ pub(super) fn refine(
         recover_neighbor_flows(source, options, &mut projected, &baseline, &reference, dense_target);
         recover_neighbor_alignment(source, options, &mut projected, &baseline, &reference, dense_target);
     }
-    if oxy_mesh::topo::inspect_import(&projected.mesh).has_findings() {
+    super::folds::repair(
+        source,
+        &mut projected,
+        &reference,
+        (source.surface_area() / dense_target.max(4) as f32).sqrt(),
+        options.sharp_angle_deg,
+    );
+    // Check the final fit against the subdivided cage, not just the
+    // previous pass. Several small moves can add up to a reversal.
+    if !super::keeps_orientation(&projected.mesh, &reference)
+        || oxy_mesh::topo::inspect_import(&projected.mesh).has_findings()
+    {
         return None;
     }
     let positions = projected.locked.iter().map(|&v| projected.mesh.positions[v as usize]).collect();

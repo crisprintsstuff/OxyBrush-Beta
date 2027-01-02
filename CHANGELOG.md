@@ -34,6 +34,8 @@ All notable changes to OxyBrush. The format is based on [Keep a Changelog](https
 
 ### Changed
 
+- **OxyRemesh quad cleanup.** Refine coarse flow now pairs compatible triangles around a locked open guide before subdivision to reduce isolated junctions. It also repairs folded quads where it can keep the row, matched creases and triangle orientation intact.
+
 - **OxyRemesh locked rows.** Refine coarse flow can now carry a locked open guide across uneven rows on curved surfaces. The preview checks that the entire row connects and that guide and crease coverage hold before accepting the fit.
 
 - **OxyRemesh dense refinement.** OxyRemesh adds whole rows to closed quad strips when the face target allows. This reduces clusters of irregular vertices while preserving the source surface, corner UVs and marked seams.
